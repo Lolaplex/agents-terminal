@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -55,18 +56,16 @@ def _openshell_cmd(argv: list[str]) -> list[str]:
         if cache:
             prefix_path = str(prefix) if prefix else f"{cache}/prefix"
             state_path = state or f"{cache}/state"
-            inner = " ".join(
-                [
-                    f"export AGENTS_OPENSHELL_DIR='{cache}'",
-                    f"export OPENSHELL_PREFIX='{prefix_path}'",
-                    f"export OPENSHELL_STATE_DIR='{state_path}'",
-                    f"export XDG_CONFIG_HOME='{state_path}/config'",
-                    f"export XDG_DATA_HOME='{state_path}/data'",
-                    f"export PATH='{prefix_path}/usr/bin:$PATH'",
-                    "openshell",
-                    *argv,
-                ]
-            )
+            exports = [
+                f"export AGENTS_OPENSHELL_DIR={shlex.quote(cache)}",
+                f"export OPENSHELL_PREFIX={shlex.quote(prefix_path)}",
+                f"export OPENSHELL_STATE_DIR={shlex.quote(state_path)}",
+                f"export XDG_CONFIG_HOME={shlex.quote(f'{state_path}/config')}",
+                f"export XDG_DATA_HOME={shlex.quote(f'{state_path}/data')}",
+                f"export PATH={shlex.quote(f'{prefix_path}/usr/bin')}:$PATH",
+            ]
+            cmd = " ".join(shlex.quote(str(a)) for a in ["openshell", *argv])
+            inner = "; ".join(exports) + "; " + cmd
             return ["wsl", "-e", "bash", "-lc", inner]
     if prefix:
         bin_path = prefix / "usr" / "bin" / "openshell"

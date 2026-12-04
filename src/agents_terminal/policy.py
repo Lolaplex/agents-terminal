@@ -137,6 +137,8 @@ _WIN_ABS = re.compile(r"[A-Za-z]:[\\/][^\"'\s),;]+")
 _UNC = re.compile(r"\\\\[^\"'\s),;]+")
 _EMBED_REL = re.compile(r"(?:^|[\s\"'=])(\.\.[\\/][^\"'\s),;]*)")
 _POSIX_ABS = re.compile(r"(?:^|[\s\"'=])(/[^\"'\s),;]+)")
+_NT_POSIX_DRIVE = re.compile(r"(?:^|[\s\"'=])(/[A-Za-z][/\\][^\"'\s),;]*)")
+_NT_ROOTED = re.compile(r"(?:^|[\s\"'=])(\\(?!\\)[^\"'\s),;\\][^\"'\s),;]*)")
 
 
 def _flag(name: str) -> bool:
@@ -327,6 +329,11 @@ def _piece_paths(piece: str, base: Path) -> list[Path]:
         return []
     if os.name == "nt" and re.fullmatch(r"/[A-Za-z?][\w.-]*", piece):
         return []
+    if os.name == "nt":
+        if re.match(r"/[A-Za-z][/\\]", piece):
+            return [Path(piece)]
+        if piece.startswith("\\") and not piece.startswith("\\\\"):
+            return [Path(piece)]
     raw = Path(piece).expanduser()
     if raw.is_absolute() or ".." in raw.parts:
         return [raw if raw.is_absolute() else base / raw]
@@ -366,6 +373,11 @@ def _argv_paths(argv: Sequence[str], base: Path) -> list[Path]:
             found.append(base / match)
         if os.name != "nt":
             for match in _POSIX_ABS.findall(text):
+                found.append(Path(match))
+        else:
+            for match in _NT_POSIX_DRIVE.findall(text):
+                found.append(Path(match))
+            for match in _NT_ROOTED.findall(text):
                 found.append(Path(match))
     return found
 
