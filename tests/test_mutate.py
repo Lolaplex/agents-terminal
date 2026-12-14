@@ -240,7 +240,7 @@ class TestManifestMutate(TestCase):
             self.assertFalse(spec["annotations"]["idempotentHint"])
             self.assertFalse(spec["annotations"]["openWorldHint"])
             self.assertIn("path", spec["parameters"]["required"])
-        for name in ("list", "read", "grep", "stat"):
+        for name in ("list", "read", "grep", "glob", "stat"):
             self.assertEqual(commands[name]["side_effects"], "read-only")
 
 

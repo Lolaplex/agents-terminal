@@ -5,7 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from . import __version__
-from .readonly import DEFAULT_GREP_MAX, DEFAULT_READ_LIMIT, MAX_GREP_MAX, MAX_READ_LIMIT
+from .readonly import (
+    DEFAULT_GLOB_LIMIT,
+    DEFAULT_GREP_MAX,
+    DEFAULT_READ_LIMIT,
+    MAX_GLOB_LIMIT,
+    MAX_GREP_MAX,
+    MAX_READ_LIMIT,
+)
 
 SIDE_EFFECT_READ_ONLY = "read-only"
 SIDE_EFFECT_MUTATING = "mutating"
@@ -18,7 +25,7 @@ CLASSIFICATION: dict[str, Any] = {
     "missing": SIDE_EFFECT_MUTATING,
     "description": (
         "Read commands[name].side_effects. "
-        "read-only: the command only observes paths inside the workspace root, "
+        "read-only: the command only observes paths inside the workspace root or an AGENTS_WORKDIR_ALLOW root, "
         "does not create, modify, or delete anything, and does not spawn a process. "
         "mutating: the command may change state or execute arbitrary argv. "
         "mutates is true if and only if side_effects is mutating. "
@@ -101,13 +108,13 @@ def help_json() -> dict[str, Any]:
         "cordis_expose": True,
         "description": (
             "Policy-bound jailed terminal. "
-            "Read-only commands observe the workspace root and do not spawn a process."
+            "Read-only commands observe the workspace root and AGENTS_WORKDIR_ALLOW roots without spawning a process."
         ),
         "classification": CLASSIFICATION,
         "commands": {
             "list": _command(
                 usage="agents-terminal list [PATH] [--json]",
-                description="List entries in a directory inside the workspace root.",
+                description="List entries in a directory inside the workspace root or an AGENTS_WORKDIR_ALLOW root.",
                 side_effects=read_only,
                 open_world=False,
                 parameters=_object(
@@ -128,7 +135,7 @@ def help_json() -> dict[str, Any]:
             "read": _command(
                 usage="agents-terminal read PATH [--offset N] [--limit N] [--json]",
                 description=(
-                    "Read a UTF-8 text file inside the workspace root; UTF-16 files are transcoded to UTF-8. "
+                    "Read a UTF-8 text file inside the workspace root or an AGENTS_WORKDIR_ALLOW root; UTF-16 files are transcoded to UTF-8. "
                     "offset is the 1-based starting line. limit is the maximum number of lines."
                 ),
                 side_effects=read_only,
@@ -163,7 +170,11 @@ def help_json() -> dict[str, Any]:
             ),
             "grep": _command(
                 usage="agents-terminal grep PATTERN [PATH] [--glob GLOB] [--literal] [--ignore-case] [--max N] [--json]",
-                description="Search UTF-8 text files inside the workspace root. Python regular expressions. Alias: search.",
+                description=(
+                    "Search UTF-8 text files inside the workspace root or an AGENTS_WORKDIR_ALLOW root. "
+                    "Python regular expressions. Directory walks skip VCS, virtualenv, cache, node_modules, "
+                    "and relay-inbox directories. Alias: search."
+                ),
                 side_effects=read_only,
                 open_world=False,
                 aliases=["search"],
@@ -207,9 +218,48 @@ def help_json() -> dict[str, Any]:
                     ["pattern"],
                 ),
             ),
+            "glob": _command(
+                usage="agents-terminal glob PATTERN [PATH] [--root PATH] [--limit N] [--json]",
+                description=(
+                    "Match regular files under the workspace root or an AGENTS_WORKDIR_ALLOW root. "
+                    "* stays within one path component; ** crosses components. VCS, virtualenv, cache, "
+                    "node_modules, and relay-inbox directories are skipped during directory walks."
+                ),
+                side_effects=read_only,
+                open_world=False,
+                parameters=_object(
+                    {
+                        "pattern": {
+                            "type": "string",
+                            "description": "Glob pattern matched against paths relative to the selected root.",
+                        },
+                        "path": {
+                            "type": "string",
+                            "description": "File or directory inside the workspace root or an allowlisted root. Default '.'.",
+                        },
+                        "root": {
+                            "type": "string",
+                            "description": "Alternative explicit search root inside the workspace root or AGENTS_WORKDIR_ALLOW.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_GLOB_LIMIT,
+                            "default": DEFAULT_GLOB_LIMIT,
+                            "description": "Maximum matched paths.",
+                        },
+                        "json": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Emit a JSON object on stdout.",
+                        },
+                    },
+                    ["pattern"],
+                ),
+            ),
             "stat": _command(
                 usage="agents-terminal stat PATH [--json]",
-                description="Report type, size, mode, and mtime for a path inside the workspace root. Symlinks are not opened.",
+                description="Report type, size, mode, and mtime for a path inside the workspace root or an AGENTS_WORKDIR_ALLOW root. Symlinks are not opened.",
                 side_effects=read_only,
                 open_world=False,
                 parameters=_object(

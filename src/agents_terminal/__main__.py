@@ -26,13 +26,16 @@ from .proc import (
     proc_write,
 )
 from .readonly import (
+    DEFAULT_GLOB_LIMIT,
     DEFAULT_GREP_MAX,
     DEFAULT_READ_LIMIT,
     ReadonlyError,
+    format_glob,
     format_grep,
     format_list,
     format_read,
     format_stat,
+    glob_files,
     grep_files,
     list_directory,
     read_file,
@@ -40,7 +43,7 @@ from .readonly import (
 )
 from .router import run_command
 
-_READ_ONLY_COMMANDS = frozenset({"list", "read", "grep", "search", "stat"})
+_READ_ONLY_COMMANDS = frozenset({"list", "read", "grep", "search", "stat", "glob"})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -70,6 +73,13 @@ def build_parser() -> argparse.ArgumentParser:
     grep_p.add_argument("--ignore-case", action="store_true", help="Case-insensitive search.")
     grep_p.add_argument("--max", type=int, default=DEFAULT_GREP_MAX, dest="max_matches", help="Maximum matches.")
     grep_p.add_argument("--json", action="store_true", help="Emit JSON on stdout.")
+
+    glob_p = sub.add_parser("glob", help="Match files inside the workspace root (read-only)")
+    glob_p.add_argument("pattern")
+    glob_p.add_argument("path", nargs="?", default=None, help="File or directory to search. Default '.'.")
+    glob_p.add_argument("--root", default=None, help="Alternative explicit search root inside the workspace or allowlist.")
+    glob_p.add_argument("--limit", type=int, default=DEFAULT_GLOB_LIMIT, help="Maximum matched paths.")
+    glob_p.add_argument("--json", action="store_true", help="Emit JSON on stdout.")
 
     stat_p = sub.add_parser("stat", help="Stat a path inside the workspace root (read-only)")
     stat_p.add_argument("path")
@@ -185,6 +195,20 @@ def main(argv: list[str] | None = None) -> int:
             ),
             as_json=args.json,
             text_of=format_grep,
+        )
+    if command == "glob":
+        if args.path is not None and args.root is not None:
+            print("glob takes either PATH or --root, not both", file=sys.stderr)
+            return 2
+        return _confined(
+            lambda: glob_files(
+                _root(),
+                args.pattern,
+                args.root if args.root is not None else (args.path or "."),
+                limit=args.limit,
+            ),
+            as_json=args.json,
+            text_of=format_glob,
         )
     if command == "stat":
         return _confined(

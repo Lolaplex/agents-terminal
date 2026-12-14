@@ -26,7 +26,7 @@ A JSON policy `env_allow` array replaces the default list instead of appending.
 
 ## Read-only root
 
-`list`, `read`, `grep` / `search`, and `stat` use `work_root()` and do not create it. That path is policy `cwd` when set, otherwise the workspace directory below. They do not go through the subprocess or OpenShell driver. Path rules are in [`CLI.md`](CLI.md). `write` and `edit` use the same root and confinement and are mutating. `run` is unchanged and remains mutating.
+`list`, `read`, `grep` / `search`, `glob`, and `stat` use `work_root()` and do not create it. That path is policy `cwd` when set, otherwise the workspace directory below. Existing directories named by `AGENTS_WORKDIR_ALLOW` are additional read-only roots for these commands only. They do not go through the subprocess or OpenShell driver. Path rules are in [`CLI.md`](CLI.md). `write` and `edit` use only the primary root and confinement and are mutating. `run` is unchanged and remains mutating.
 
 ## Workspace and timeout
 
