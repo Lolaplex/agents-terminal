@@ -8,7 +8,7 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 try:
     from agents_workspace import Host, Workspace, allowed_roots, denied_paths
@@ -267,6 +267,17 @@ def is_denied_path(path: Path, *, follow_symlinks: bool = True) -> bool:
     return False
 
 
+def workdir_allow_roots(env: Mapping[str, str] | None = None) -> list[Path]:
+    """Additional roots named by ``AGENTS_WORKDIR_ALLOW``.
+
+    The separator contract is the same as ``agents_workspace.allowed_roots``:
+    entries split on ``os.pathsep``; the deprecated workspace alias remains
+    readable.
+    """
+    allow = _read_alias(env, "AGENTS_WORKDIR_ALLOW", "AGENTS_WORKSPACE_ALLOW")
+    return [Path(part.strip()).expanduser() for part in allow.split(os.pathsep) if part.strip()]
+
+
 def _internal_roots() -> list[Path]:
     """Dirs the workspace lock must not treat as escapes.
 
@@ -280,8 +291,7 @@ def _internal_roots() -> list[Path]:
             return [ws.workdir, *allowed_roots(ws)]
         except (OSError, RuntimeError, ValueError):
             return []
-    allow = _read_alias(None, "AGENTS_WORKDIR_ALLOW", "AGENTS_WORKSPACE_ALLOW")
-    return [Path(part.strip()).expanduser() for part in allow.split(os.pathsep) if part.strip()]
+    return workdir_allow_roots()
 
 
 def _permitted(path: Path, root: Path) -> bool:

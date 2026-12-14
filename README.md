@@ -57,7 +57,7 @@ Set `AGENTS_TERMINAL_DRIVER=openshell|subprocess|auto`.
 | `AGENTS_TERMINAL_DRIVER` | `auto` (default), `subprocess`, or `openshell` |
 | `AGENTS_WORKDIR` | Working directory (default `<ws>/work`; `AGENTS_WORKSPACE_DIR` deprecated alias). Does not confine anything |
 | `AGENTS_WORKDIR_LOCK` | `1` / `true` / `yes` / `on` confines `run` and every path to the workspace root. Off by default |
-| `AGENTS_WORKDIR_ALLOW` | Extra allowed roots, separated by the OS path separator |
+| `AGENTS_WORKDIR_ALLOW` | Extra allowed roots, separated by the OS path separator; file commands treat them as read-only |
 | `AGENTS_TERMINAL_POLICY` | Path to a JSON policy file (`driver`, `env_allow`, `timeout_sec`, `cwd`, …) |
 | `AGENTS_TERMINAL_ENV_ALLOW` | Extra names, comma-separated, appended to the default allowlist. Alias: `AGENTS_TERMINAL_EXTRA_ENV` |
 | `AGENTS_TERMINAL_ENV_PASSTHROUGH` | `1` / `true` / `yes` copies the full parent environment and skips the allowlist |
@@ -73,6 +73,7 @@ No MCP server. Machine-readable catalog: `python -m agents_terminal --help-json`
 | `agents-terminal list [PATH]` | read-only | List a directory inside the workspace root |
 | `agents-terminal read PATH [--offset N] [--limit N]` | read-only | Read a text file. `--offset` is the 1-based line |
 | `agents-terminal grep PATTERN [PATH]` | read-only | Search file contents. Alias: `search` |
+| `agents-terminal glob PATTERN [PATH]` | read-only | Match files with a glob. Reports `files_searched` |
 | `agents-terminal stat PATH` | read-only | File type, size, mode, and mtime |
 | `agents-terminal write PATH [--stdin \| --content TEXT]` | mutating | Write UTF-8 text. Atomic, keeps line endings |
 | `agents-terminal edit PATH --old TEXT --new TEXT` | mutating | Exact string replacement with a unified diff |
@@ -92,7 +93,7 @@ Contract in [`abi/`](abi/):
 
 - [`WHY.md`](abi/WHY.md) — argv and an allowlisted env
 - [`POLICY.md`](abi/POLICY.md) — drivers, env, workspace, timeout
-- [`CLI.md`](abi/CLI.md) — `list`, `read`, `grep`, `stat`, `write`, `edit`, `run`
+- [`CLI.md`](abi/CLI.md) — `list`, `read`, `grep`, `glob`, `stat`, `write`, `edit`, `run`
 - [`METADATA.md`](abi/METADATA.md) — `side_effects`: `read-only` or `mutating`
 
 ---

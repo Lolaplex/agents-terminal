@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `AGENTS_WORKDIR_ALLOW` roots (pathsep-separated, with the deprecated workspace alias preserved) are readable by `read`, `list`, `grep`/`search`, `stat`, and the new `glob` command. Resolution keeps realpath, symlink, traversal, and `denied_paths` confinement; `write` and `edit` still refuse those roots because the allowlist is read-only.
+- `glob PATTERN [PATH] [--root PATH] [--limit N] [--json]` matches regular files with slash-aware `*`/`?`/`**` semantics, skips VCS and generated dependency directories during walks, and reports `files_searched` plus `truncated`. It is published in `--help-json` as `side_effects: "read-only"`.
+- `grep`/`search` JSON output now reports exact `files_searched` after file selection and `--glob` filtering.
 - `--help-json` emits `cordis_expose: true` so agents-harness auto-mounts this package's commands as Cordis tools when no checked-in manifest exists (#32/#34).
 - Notify-on-complete: when `AGENTS_TERMINAL_NOTIFY_URL` is set, the `bg` supervisor POSTs one JSON (`text`, `proc`, `argv`, `code`, `stdout_tail`, `stderr_tail`) to that webhook on child exit — e.g. a relay `/v1/alert` — so a finished proc lands as a message instead of burning model calls on idle `proc poll` loops. `AGENTS_TERMINAL_NOTIFY_SECRET` sends an `X-Relay-Secret` header. `proc` payloads report `notified`/`notify_error`; delivery failures never fail the proc.
 - `abi/OPENSHELL-BG.md`: investigation of an openshell-backed `bg`. Persistent named sandboxes (`sandbox create --detach`) plus `sandbox exec` and tar-over-SSH `download` cover the proc model; recommendation is a persistent sandbox behind an opt-in env switch, pending verification on a real gateway host. Refusal stays in place meanwhile.

@@ -4,7 +4,7 @@ Installed command: `agents-terminal`. Machine-readable catalog: `python -m agent
 
 No subcommand prints help. This package does not start a server.
 
-Read-only commands observe the workspace root and do not spawn a process. They do not create the root, and they skip the PyPI update check so the process does not write the update cache. `write`, `edit`, and `run` are mutating; they may trigger the PyPI update check like `run` does.
+Read-only commands observe the workspace root plus read-only `AGENTS_WORKDIR_ALLOW` roots and do not spawn a process. They do not create the root, and they skip the PyPI update check so the process does not write the update cache. `write`, `edit`, and `run` are mutating; they may trigger the PyPI update check like `run` does.
 
 ## Root
 
@@ -13,9 +13,9 @@ The root is the same directory `run` would use as its working directory (`Policy
 1. Policy `cwd`, when set.
 2. Otherwise `openshell_workspace`, `AGENTS_WORKDIR`, or the workspace workdir default (`<ws>/work`; `AGENTS_WORKSPACE_DIR` remains readable as a deprecated alias for one release).
 
-Read-only commands and `write` / `edit` always stay inside that root. `run` is confined to it only when `AGENTS_WORKSPACE_LOCK` is on.
+Read-only commands also accept absolute paths inside each existing root named by `AGENTS_WORKDIR_ALLOW` (split on `os.pathsep`; `AGENTS_WORKSPACE_ALLOW` remains a deprecated alias). Those extra roots are strictly read-only: `write` and `edit` always stay inside the primary root. `run` is confined to the primary root only when `AGENTS_WORKSPACE_LOCK` is on.
 
-Paths may be relative to that root or absolute. After symlink resolution the real path must stay inside the root. `..`, a sibling prefix such as `<root>-evil`, and a symlink that resolves outside are rejected with `path escapes workspace root`. NUL, CR, and LF in a path are `invalid path` (exit 2).
+Paths may be relative to the primary root or absolute. After symlink resolution the real path must stay inside the primary root or, for read-only commands, an allowlisted root. `..`, a sibling prefix such as `<root>-evil`, and a symlink that resolves outside every permitted root are rejected with `path escapes workspace root`. NUL, CR, and LF in a path are `invalid path` (exit 2).
 
 Confinement is by resolved path. A hard link that already lives inside the root is readable. `stat` does not follow the final symlink, so a link that lives in the root is described even when its target is outside. `read` and `grep` follow a symlink path only when the target stays inside the root. Directory walks do not descend into symlinks.
 
@@ -39,9 +39,15 @@ A NUL byte is `binary file`. The scan stops at 8 MiB and the returned text stops
 
 Search UTF-8 text. `search` is an alias. `PATTERN` is a Python regular expression unless `--literal`. `--glob` is a case-sensitive `fnmatch` against the workspace-relative path or the file name. `--max` defaults to 200 and cannot exceed 5000.
 
-Text lines are `path:line:text`. No matches is exit 0. A directory walk skips binary files and symlink entries. Naming a binary file directly is `binary file`. JSON: `{"path", "matches": [{"path", "line", "text"}], "truncated"}`.
+Text lines are `path:line:text`. No matches is exit 0. A directory walk skips binary files, symlink entries, and VCS/virtualenv/cache/dependency noise directories. Naming a binary file directly is `binary file`. JSON: `{"path", "matches": [{"path", "line", "text"}], "files_searched", "truncated"}`. `files_searched` is the exact number of regular files selected for content search after the `--glob` filter, including files not opened because output truncation was already known.
 
 `truncated` means the output hit `--max`, a file byte cap (1 MiB), or a match line shortened at 2000 characters.
+
+### `glob PATTERN [PATH] [--root PATH] [--limit N] [--json]`
+
+Match regular files with a slash-aware glob. `*` and `?` stay within one path component; `**` crosses zero or more components. Matches are reported relative to the selected workspace or allowlisted root. Directory walks do not descend into symlinks and skip VCS, virtualenv, cache, `node_modules`, and relay-inbox directories. `--limit` defaults to 1000 and cannot exceed 10000.
+
+Text stdout is one matched path per line. JSON: `{"path", "pattern", "matches": [path], "files_searched", "truncated"}`. `files_searched` is the exact number of regular files in the glob scope, including matches omitted because `--limit` was reached.
 
 ### `stat PATH [--json]`
 

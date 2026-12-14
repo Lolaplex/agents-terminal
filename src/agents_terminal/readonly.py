@@ -9,11 +9,12 @@ import re
 import stat
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterator, TypedDict
 
 from .docextract import DocumentError, doc_kind, extract_text
-from .policy import is_denied_path
+from .policy import is_denied_path, workdir_allow_roots
 
 DEFAULT_READ_LIMIT = 2000
 MAX_READ_LIMIT = 20000
@@ -22,10 +23,28 @@ MAX_SCAN_BYTES = 8_388_608
 DEFAULT_GREP_MAX = 200
 MAX_GREP_MAX = 5000
 MAX_GREP_FILE_BYTES = 1_048_576
+DEFAULT_GLOB_LIMIT = 1000
+MAX_GLOB_LIMIT = 10000
 MAX_DOC_BYTES = 67_108_864
 MAX_MATCH_CHARS = 2000
 MAX_PATTERN_CHARS = 1024
 MAX_PATH_CHARS = 4096
+_SEARCH_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".relay-inbox",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".tox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+    }
+)
 
 _ESCAPE = "path escapes workspace root"
 _NOT_FOUND = "not found"
@@ -82,6 +101,15 @@ class GrepMatch(TypedDict):
 class GrepResult(TypedDict):
     path: str
     matches: list[GrepMatch]
+    files_searched: int
+    truncated: bool
+
+
+class GlobResult(TypedDict):
+    path: str
+    pattern: str
+    matches: list[str]
+    files_searched: int
     truncated: bool
 
 
@@ -96,8 +124,7 @@ class StatResult(TypedDict):
 
 def list_directory(root: Path, path: str = ".") -> ListResult:
     """List one directory. Symlink entries are reported, not followed."""
-    root_real = _prepare_root(root)
-    target = resolve_path(root_real, path, follow_final=True)
+    root_real, target = resolve_read_path(root, path, follow_final=True)
     if not target.exists():
         raise ReadonlyError(_NOT_FOUND)
     entries = _list_entries(root_real, target)
@@ -115,8 +142,7 @@ def read_file(
     """Read a regular UTF-8 text file; UTF-16 files are transcoded to UTF-8."""
     offset = _bounded_int(offset, name="offset", upper=10**9)
     limit = _bounded_int(limit, name="limit", upper=MAX_READ_LIMIT)
-    root_real = _prepare_root(root)
-    target = resolve_path(root_real, path, follow_final=True)
+    root_real, target = resolve_read_path(root, path, follow_final=True)
     if not target.exists():
         raise ReadonlyError(_NOT_FOUND)
     selected, truncated, encoding = _read_line_window(root_real, target, offset=offset, limit=limit)
@@ -146,17 +172,20 @@ def grep_files(
     compiled = _compile_pattern(pattern, literal=literal, ignore_case=ignore_case)
     max_matches = _bounded_int(max_matches, name="max", upper=MAX_GREP_MAX)
     glob_pattern = _clean_glob(glob)
-    root_real = _prepare_root(root)
-    start = resolve_path(root_real, path, follow_final=True)
+    root_real, start = resolve_read_path(root, path, follow_final=True)
     if not start.exists():
         raise ReadonlyError(_NOT_FOUND)
     matches: list[GrepMatch] = []
+    files_searched = 0
     truncated = False
     direct = start.is_file()
     filled = False
-    for file_path in _iter_search_files(root_real, start):
+    for file_path in _iter_search_files(root_real, start, skip_dirs=_SEARCH_SKIP_DIRS):
         rel = _rel(root_real, file_path)
         if not _glob_ok(rel, file_path.name, glob_pattern):
+            continue
+        files_searched += 1
+        if truncated:
             continue
         room = 1 if filled else max_matches - len(matches)
         try:
@@ -168,16 +197,18 @@ def grep_files(
         if filled:
             if file_matches or file_truncated:
                 truncated = True
-                break
             continue
         matches.extend(file_matches)
         if file_truncated:
             truncated = True
         if len(matches) >= max_matches:
             filled = True
-            if truncated:
-                break
-    return {"path": _rel(root_real, start), "matches": matches, "truncated": truncated}
+    return {
+        "path": _rel(root_real, start),
+        "matches": matches,
+        "files_searched": files_searched,
+        "truncated": truncated,
+    }
 
 
 def stat_path(root: Path, path: str) -> StatResult:
@@ -185,11 +216,46 @@ def stat_path(root: Path, path: str) -> StatResult:
 
     The parent directory goes through the same confinement as list/read/grep.
     """
-    root_real = _prepare_root(root)
-    target = resolve_path(root_real, path, follow_final=False)
+    root_real, target = resolve_read_path(root, path, follow_final=False)
     if _fd_confinement_supported():
         return _stat_fd(root_real, target)
     return _stat_fallback(root_real, target)
+
+
+def glob_files(
+    root: Path,
+    pattern: str,
+    path: str = ".",
+    *,
+    limit: int = DEFAULT_GLOB_LIMIT,
+) -> GlobResult:
+    """Match regular files under a confined root with a slash-aware glob pattern."""
+    glob_pattern = _clean_glob(pattern)
+    if glob_pattern is None:
+        raise ReadonlyError(_EMPTY_PATTERN, code=2)
+    limit = _bounded_int(limit, name="limit", upper=MAX_GLOB_LIMIT)
+    root_real, start = resolve_read_path(root, path, follow_final=True)
+    if not start.exists():
+        raise ReadonlyError(_NOT_FOUND)
+    matches: list[str] = []
+    files_searched = 0
+    truncated = False
+    for file_path in _iter_search_files(root_real, start, skip_dirs=_SEARCH_SKIP_DIRS):
+        rel = _rel(root_real, file_path)
+        if not _glob_path_match(rel, glob_pattern):
+            continue
+        files_searched += 1
+        if len(matches) >= limit:
+            truncated = True
+            continue
+        matches.append(rel)
+    return {
+        "path": _rel(root_real, start),
+        "pattern": glob_pattern,
+        "matches": matches,
+        "files_searched": files_searched,
+        "truncated": truncated,
+    }
 
 
 def format_list(result: ListResult) -> str:
@@ -213,6 +279,12 @@ def format_grep(result: GrepResult) -> str:
     if not lines:
         return ""
     return "\n".join(lines) + "\n"
+
+
+def format_glob(result: GlobResult) -> str:
+    if not result["matches"]:
+        return ""
+    return "\n".join(result["matches"]) + "\n"
 
 
 def format_stat(result: StatResult) -> str:
@@ -264,6 +336,89 @@ def resolve_path(root: Path, user_path: str, *, follow_final: bool) -> Path:
     return _resolve_followed(root_real, user_path)
 
 
+def resolve_read_path(root: Path, user_path: str, *, follow_final: bool) -> tuple[Path, Path]:
+    """Resolve a read-only path under the workspace or an allowlisted root.
+
+    Relative paths stay anchored at the primary workspace root. Absolute paths
+    may select one existing ``AGENTS_WORKDIR_ALLOW`` root. The returned root is
+    the resolved base used for display and for every subsequent open.
+    """
+    roots = _prepare_read_roots(root)
+    user_path = _normalize_user_path(user_path)
+    if follow_final:
+        return _resolve_followed_read(roots, user_path)
+
+    raw = Path(user_path)
+    name = raw.name
+    if name not in ("", ".", ".."):
+        if raw.is_absolute():
+            parent_spec = str(raw.parent)
+        else:
+            parent_spec = "." if str(raw.parent) in (".", "") else str(raw.parent)
+        try:
+            parent_root, parent_real = _resolve_followed_read(roots, parent_spec)
+        except ReadonlyError:
+            followed_root, followed = _resolve_followed_read(roots, user_path)
+            if followed == followed_root:
+                return followed_root, followed
+            raise
+        if not parent_real.exists():
+            raise ReadonlyError(_NOT_FOUND)
+        if not parent_real.is_dir():
+            raise ReadonlyError(_NOT_DIR)
+        target = parent_real / name
+        if is_denied_path(target, follow_symlinks=False):
+            raise ReadonlyError(_ESCAPE)
+        return parent_root, target
+    return _resolve_followed_read(roots, user_path)
+
+
+def _prepare_read_roots(root: Path) -> list[Path]:
+    primary = _prepare_root(root)
+    roots = [primary]
+    seen = {_path_identity(primary)}
+    for candidate in workdir_allow_roots():
+        try:
+            real = _prepare_root(candidate)
+        except ReadonlyError:
+            continue
+        key = _path_identity(real)
+        if key in seen:
+            continue
+        seen.add(key)
+        roots.append(real)
+    return roots
+
+
+def _path_identity(path: Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _containing_root(path: Path, roots: list[Path]) -> Path | None:
+    for root in roots:
+        try:
+            path.relative_to(root)
+        except ValueError:
+            continue
+        return root
+    return None
+
+
+def _resolve_followed_read(roots: list[Path], user_path: str) -> tuple[Path, Path]:
+    raw = Path(user_path)
+    candidate = raw if raw.is_absolute() else roots[0] / raw
+    try:
+        real = candidate.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ReadonlyError(_INVALID_PATH) from exc
+    base = _containing_root(real, roots)
+    if base is None:
+        raise ReadonlyError(_ESCAPE)
+    if is_denied_path(real):
+        raise ReadonlyError(_ESCAPE)
+    return base, real
+
+
 def _prepare_root(root: Path) -> Path:
     real = _root_real(root)
     if is_denied_path(real):
@@ -278,7 +433,7 @@ def _prepare_root(root: Path) -> Path:
 def _root_real(root: Path) -> Path:
     try:
         return Path(root).expanduser().resolve(strict=False)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise ReadonlyError(_INVALID_PATH) from exc
 
 
@@ -297,7 +452,7 @@ def _resolve_followed(root_real: Path, user_path: str) -> Path:
     candidate = raw if raw.is_absolute() else root_real / raw
     try:
         real = candidate.resolve(strict=False)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise ReadonlyError(_INVALID_PATH) from exc
     try:
         real.relative_to(root_real)
@@ -353,6 +508,39 @@ def _glob_ok(rel: str, name: str, pattern: str | None) -> bool:
     if pattern is None:
         return True
     return fnmatch.fnmatchcase(rel, pattern) or fnmatch.fnmatchcase(name, pattern)
+
+
+def _glob_path_match(rel: str, pattern: str) -> bool:
+    """Slash-aware glob match: ``*`` stays in one component, ``**`` crosses components."""
+    rel_text = rel.replace("\\", "/")
+    pattern_text = pattern.replace("\\", "/")
+    while pattern_text.startswith("./"):
+        pattern_text = pattern_text[2:]
+    while "//" in pattern_text:
+        pattern_text = pattern_text.replace("//", "/")
+    if pattern_text.startswith("/"):
+        pattern_text = pattern_text.lstrip("/")
+    path_parts = tuple(part for part in rel_text.split("/") if part not in ("", "."))
+    pattern_parts = tuple(part for part in pattern_text.split("/") if part not in ("", "."))
+    if not path_parts or not pattern_parts:
+        return False
+
+    @lru_cache(maxsize=None)
+    def match(path_index: int, pattern_index: int) -> bool:
+        if pattern_index == len(pattern_parts):
+            return path_index == len(path_parts)
+        part = pattern_parts[pattern_index]
+        if part == "**":
+            if match(path_index, pattern_index + 1):
+                return True
+            return path_index < len(path_parts) and match(path_index + 1, pattern_index)
+        if path_index == len(path_parts):
+            return False
+        if not fnmatch.fnmatchcase(path_parts[path_index], part):
+            return False
+        return match(path_index + 1, pattern_index + 1)
+
+    return match(0, 0)
 
 
 def _kind(mode: int, is_link: bool) -> str:
@@ -520,7 +708,7 @@ def _dir_flags() -> int:
 def _assert_realpath_inside(root_real: Path, target: Path) -> None:
     try:
         real = Path(target).resolve(strict=False)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         raise ReadonlyError(_INVALID_PATH) from exc
     try:
         real.relative_to(root_real)
@@ -907,7 +1095,13 @@ def _read_line_window(root_real: Path, path: Path, *, offset: int, limit: int) -
         return selected, truncated, encoding
 
 
-def _iter_search_files(root_real: Path, start: Path) -> Iterator[Path]:
+def _iter_search_files(
+    root_real: Path,
+    start: Path,
+    *,
+    skip_dirs: frozenset[str] | None = None,
+) -> Iterator[Path]:
+    skipped = skip_dirs or frozenset()
     if start.is_symlink() or _path_is_reparse(start):
         raise ReadonlyError(_ESCAPE)
     if start.is_file():
@@ -921,7 +1115,7 @@ def _iter_search_files(root_real: Path, start: Path) -> Iterator[Path]:
         kept: list[str] = []
         for dirname in dirnames:
             child = Path(dirpath) / dirname
-            if child.is_symlink() or _unsafe_to_descend(child) or is_denied_path(child):
+            if dirname in skipped or child.is_symlink() or _unsafe_to_descend(child) or is_denied_path(child):
                 continue
             try:
                 _resolve_followed(root_real, str(child))

@@ -20,6 +20,7 @@ from agents_terminal.readonly import (
     ReadonlyError,
     _open_regular,
     format_read,
+    glob_files,
     grep_files,
     list_directory,
     read_file,
@@ -270,6 +271,7 @@ class TestPathSafety(TestCase):
                 list_directory(self.root, ".")
                 read_file(self.root, "ok.txt")
                 grep_files(self.root, "hello")
+                glob_files(self.root, "*.txt")
                 stat_path(self.root, "ok.txt")
                 stat_path(self.root, "leak")
             finally:
@@ -383,7 +385,7 @@ class TestManifest(TestCase):
         self.assertEqual(data["classification"]["annotation"], "annotations.readOnlyHint")
         self.assertEqual(CLASSIFICATION["enum"], ["read-only", "mutating"])
         commands = data["commands"]
-        self.assertEqual(set(commands), {"list", "read", "grep", "stat", "write", "edit", "run", "bg", "proc"})
+        self.assertEqual(set(commands), {"list", "read", "grep", "glob", "stat", "write", "edit", "run", "bg", "proc"})
         for name, spec in commands.items():
             side = spec["side_effects"]
             self.assertIn(side, ("read-only", "mutating"))
@@ -396,7 +398,7 @@ class TestManifest(TestCase):
             self.assertEqual(ann["idempotentHint"], read_only)
             self.assertIs(spec["parameters"]["additionalProperties"], False)
             json.dumps(spec)
-        for name in ("list", "read", "grep", "stat"):
+        for name in ("list", "read", "grep", "glob", "stat"):
             self.assertEqual(commands[name]["side_effects"], "read-only")
             self.assertFalse(commands[name]["annotations"]["openWorldHint"])
         for name in ("write", "edit"):

@@ -33,7 +33,7 @@ The top-level `classification` object repeats the field names:
 
 ## Classes
 
-`read-only` means the command only observes paths inside the workspace root. It does not create, modify, or delete anything, and it does not spawn a process.
+`read-only` means the command only observes paths inside the workspace root or an existing `AGENTS_WORKDIR_ALLOW` root. It does not create, modify, or delete anything, and it does not spawn a process. `AGENTS_WORKDIR_ALLOW` entries are read-only roots only; they never widen `write` or `edit`.
 
 `mutating` means the command may change state or execute arbitrary argv. `write` and `edit` change files inside the workspace root; `run` executes arbitrary argv.
 
@@ -42,6 +42,7 @@ The top-level `classification` object repeats the field names:
 | `list` | `read-only` |
 | `read` | `read-only` |
 | `grep` (alias `search`) | `read-only` |
+| `glob` | `read-only` |
 | `stat` | `read-only` |
 | `write` | `mutating` |
 | `edit` | `mutating` |
