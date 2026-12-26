@@ -146,6 +146,22 @@ class TestPathSafety(TestCase):
                     self.assertEqual(ctx.exception.message, "invalid path")
                     self.assertEqual(ctx.exception.code, 2)
 
+    def test_library_calls_constrain_outside_paths_by_default(self) -> None:
+        target = self.outside / "secret.txt"
+        ops = (
+            lambda: list_directory(self.root, str(self.outside)),
+            lambda: read_file(self.root, str(target)),
+            lambda: grep_files(self.root, "TOP", str(target)),
+            lambda: glob_files(self.root, "*.txt", str(self.outside)),
+            lambda: stat_path(self.root, str(target)),
+        )
+        for op in ops:
+            with self.subTest(op=op):
+                with self.assertRaises(ReadonlyError) as ctx:
+                    op()
+                self.assertEqual(ctx.exception.message, "path escapes workspace root")
+                self.assertNotIn(_SECRET, ctx.exception.message)
+
     @skipUnless(_SYMLINK_OK, _SYMLINK_SKIP)
     def test_stat_describes_symlink_without_reading_target(self) -> None:
         described = stat_path(self.root, "leak")
@@ -471,13 +487,30 @@ class TestCli(TestCase):
     def tearDown(self) -> None:
         self._td.cleanup()
 
-    def _run(self, argv: list[str]) -> tuple[int, str, str]:
+    def _run(
+        self,
+        argv: list[str],
+        env: dict[str, str] | None = None,
+        unset: tuple[str, ...] = (),
+    ) -> tuple[int, str, str]:
         out = StringIO()
         err = StringIO()
-        with mock.patch.dict(os.environ, self.env, clear=False):
+        merged = dict(self.env)
+        if env:
+            merged.update(env)
+        with mock.patch.dict(os.environ, merged, clear=False):
+            for key in unset:
+                os.environ.pop(key, None)
             with redirect_stdout(out), redirect_stderr(err):
                 code = main(argv)
         return code, out.getvalue(), err.getvalue()
+
+    def _host_env(self) -> tuple[Path, dict[str, str]]:
+        host = self.root.parent / "host"
+        workspace = host / "workspaces" / "ws1"
+        workspace.mkdir(parents=True)
+        (workspace / "workspace.json").write_text(json.dumps({"id": "ws1"}), encoding="utf-8")
+        return host, {"AGENTS_WORKSPACE": "ws1", "AGENTS_HOST_DIR": str(host)}
 
     def test_read_list_grep_stat_and_search_alias(self) -> None:
         code, out, err = self._run(["read", "ok.txt", "--offset", "1", "--limit", "1"])
@@ -524,6 +557,61 @@ class TestCli(TestCase):
         self.assertEqual(out, "")
         self.assertEqual(err, "not found\n")
         self.assertFalse(missing.exists())
+
+    def test_unlocked_workspace_reads_non_denied_outside_paths(self) -> None:
+        outside = self.root.parent / "outside-unlocked"
+        outside.mkdir()
+        note = outside / "note.txt"
+        note.write_text("token\n", encoding="utf-8")
+        host, overrides = self._host_env()
+        secret = host / "secrets.json"
+        secret.write_text(_SECRET, encoding="utf-8")
+        unset = ("AGENTS_WORKDIR_LOCK", "AGENTS_WORKSPACE_LOCK")
+
+        code, out, err = self._run(["list", str(outside)], env=overrides, unset=unset)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("note.txt", out)
+        code, out, err = self._run(["read", str(note)], env=overrides, unset=unset)
+        self.assertEqual((code, out, err), (0, "token\n", ""))
+        code, out, err = self._run(["stat", str(note)], env=overrides, unset=unset)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("type: file", out)
+        code, out, err = self._run(["grep", "token", str(outside)], env=overrides, unset=unset)
+        self.assertEqual((code, out, err), (0, "note.txt:1:token\n", ""))
+        code, out, err = self._run(["glob", "*.txt", str(outside)], env=overrides, unset=unset)
+        self.assertEqual((code, out, err), (0, "note.txt\n", ""))
+
+        denied = (
+            ["list", str(secret)],
+            ["read", str(secret)],
+            ["stat", str(secret)],
+            ["grep", "TOP", str(secret)],
+            ["glob", "*.json", str(secret)],
+        )
+        for argv in denied:
+            with self.subTest(argv=argv):
+                code, out, err = self._run(argv, env=overrides, unset=unset)
+                self.assertEqual((code, out, err), (1, "", "path escapes workspace root\n"))
+
+    def test_locked_workspace_refuses_outside_paths(self) -> None:
+        outside = self.root.parent / "outside-locked"
+        outside.mkdir()
+        note = outside / "note.txt"
+        note.write_text("token\n", encoding="utf-8")
+        _host, overrides = self._host_env()
+        overrides["AGENTS_WORKDIR_LOCK"] = "1"
+        unset = ("AGENTS_WORKSPACE_LOCK",)
+        commands = (
+            ["list", str(outside)],
+            ["read", str(note)],
+            ["stat", str(note)],
+            ["grep", "token", str(outside)],
+            ["glob", "*.txt", str(outside)],
+        )
+        for argv in commands:
+            with self.subTest(argv=argv):
+                code, out, err = self._run(argv, env=overrides, unset=unset)
+                self.assertEqual((code, out, err), (1, "", "path escapes workspace root\n"))
 
     def test_read_only_commands_do_not_call_run(self) -> None:
         with mock.patch("agents_terminal.__main__.run_command", side_effect=AssertionError("run")):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -13,7 +14,7 @@ from . import __version__
 from .driver import format_result
 from .manifest import help_json
 from .mutate import edit_file, format_edit, format_write, write_file
-from .policy import Policy, refuse_workspace
+from .policy import Policy, refuse_workspace, workdir_root
 from .proc import (
     ProcError,
     bg_spawn,
@@ -131,6 +132,10 @@ def _root() -> Path:
     return root
 
 
+def _allow_outside() -> bool:
+    return bool(os.environ.get("AGENTS_WORKSPACE", "").strip()) and workdir_root() is None
+
+
 def _emit(payload: dict[str, Any], text: str, *, as_json: bool, truncated: bool = False) -> int:
     if as_json:
         sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
@@ -172,13 +177,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if command == "list":
         return _confined(
-            lambda: list_directory(_root(), args.path),
+            lambda: list_directory(_root(), args.path, allow_outside=_allow_outside()),
             as_json=args.json,
             text_of=format_list,
         )
     if command == "read":
         return _confined(
-            lambda: read_file(_root(), args.path, offset=args.offset, limit=args.limit),
+            lambda: read_file(_root(), args.path, offset=args.offset, limit=args.limit, allow_outside=_allow_outside()),
             as_json=args.json,
             text_of=format_read,
         )
@@ -192,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                 literal=args.literal,
                 ignore_case=args.ignore_case,
                 max_matches=args.max_matches,
+                allow_outside=_allow_outside(),
             ),
             as_json=args.json,
             text_of=format_grep,
@@ -206,13 +212,14 @@ def main(argv: list[str] | None = None) -> int:
                 args.pattern,
                 args.root if args.root is not None else (args.path or "."),
                 limit=args.limit,
+                allow_outside=_allow_outside(),
             ),
             as_json=args.json,
             text_of=format_glob,
         )
     if command == "stat":
         return _confined(
-            lambda: stat_path(_root(), args.path),
+            lambda: stat_path(_root(), args.path, allow_outside=_allow_outside()),
             as_json=args.json,
             text_of=format_stat,
         )
