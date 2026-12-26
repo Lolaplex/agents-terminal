@@ -122,12 +122,12 @@ class StatResult(TypedDict):
     target: str | None
 
 
-def list_directory(root: Path, path: str = ".") -> ListResult:
+def list_directory(root: Path, path: str = ".", *, allow_outside: bool = False) -> ListResult:
     """List one directory. Symlink entries are reported, not followed."""
-    root_real, target = resolve_read_path(root, path, follow_final=True)
+    root_real, target = resolve_read_path(root, path, follow_final=True, allow_outside=allow_outside)
     if not target.exists():
         raise ReadonlyError(_NOT_FOUND)
-    entries = _list_entries(root_real, target)
+    entries = [entry for entry in _list_entries(root_real, target) if not is_denied_path(target / entry["name"])]
     entries.sort(key=lambda item: item["name"])
     return {"path": _rel(root_real, target), "entries": entries}
 
@@ -138,11 +138,12 @@ def read_file(
     *,
     offset: int = 1,
     limit: int = DEFAULT_READ_LIMIT,
+    allow_outside: bool = False,
 ) -> ReadResult:
     """Read a regular UTF-8 text file; UTF-16 files are transcoded to UTF-8."""
     offset = _bounded_int(offset, name="offset", upper=10**9)
     limit = _bounded_int(limit, name="limit", upper=MAX_READ_LIMIT)
-    root_real, target = resolve_read_path(root, path, follow_final=True)
+    root_real, target = resolve_read_path(root, path, follow_final=True, allow_outside=allow_outside)
     if not target.exists():
         raise ReadonlyError(_NOT_FOUND)
     selected, truncated, encoding = _read_line_window(root_real, target, offset=offset, limit=limit)
@@ -167,12 +168,13 @@ def grep_files(
     literal: bool = False,
     ignore_case: bool = False,
     max_matches: int = DEFAULT_GREP_MAX,
+    allow_outside: bool = False,
 ) -> GrepResult:
     """Search regular files. Directory symlinks are not descended."""
     compiled = _compile_pattern(pattern, literal=literal, ignore_case=ignore_case)
     max_matches = _bounded_int(max_matches, name="max", upper=MAX_GREP_MAX)
     glob_pattern = _clean_glob(glob)
-    root_real, start = resolve_read_path(root, path, follow_final=True)
+    root_real, start = resolve_read_path(root, path, follow_final=True, allow_outside=allow_outside)
     if not start.exists():
         raise ReadonlyError(_NOT_FOUND)
     matches: list[GrepMatch] = []
@@ -211,12 +213,12 @@ def grep_files(
     }
 
 
-def stat_path(root: Path, path: str) -> StatResult:
+def stat_path(root: Path, path: str, *, allow_outside: bool = False) -> StatResult:
     """lstat one path. A symlink is described, not opened.
 
     The parent directory goes through the same confinement as list/read/grep.
     """
-    root_real, target = resolve_read_path(root, path, follow_final=False)
+    root_real, target = resolve_read_path(root, path, follow_final=False, allow_outside=allow_outside)
     if _fd_confinement_supported():
         return _stat_fd(root_real, target)
     return _stat_fallback(root_real, target)
@@ -228,13 +230,14 @@ def glob_files(
     path: str = ".",
     *,
     limit: int = DEFAULT_GLOB_LIMIT,
+    allow_outside: bool = False,
 ) -> GlobResult:
     """Match regular files under a confined root with a slash-aware glob pattern."""
     glob_pattern = _clean_glob(pattern)
     if glob_pattern is None:
         raise ReadonlyError(_EMPTY_PATTERN, code=2)
     limit = _bounded_int(limit, name="limit", upper=MAX_GLOB_LIMIT)
-    root_real, start = resolve_read_path(root, path, follow_final=True)
+    root_real, start = resolve_read_path(root, path, follow_final=True, allow_outside=allow_outside)
     if not start.exists():
         raise ReadonlyError(_NOT_FOUND)
     matches: list[str] = []
@@ -336,7 +339,9 @@ def resolve_path(root: Path, user_path: str, *, follow_final: bool) -> Path:
     return _resolve_followed(root_real, user_path)
 
 
-def resolve_read_path(root: Path, user_path: str, *, follow_final: bool) -> tuple[Path, Path]:
+def resolve_read_path(
+    root: Path, user_path: str, *, follow_final: bool, allow_outside: bool = False
+) -> tuple[Path, Path]:
     """Resolve a read-only path under the workspace or an allowlisted root.
 
     Relative paths stay anchored at the primary workspace root. Absolute paths
@@ -346,7 +351,7 @@ def resolve_read_path(root: Path, user_path: str, *, follow_final: bool) -> tupl
     roots = _prepare_read_roots(root)
     user_path = _normalize_user_path(user_path)
     if follow_final:
-        return _resolve_followed_read(roots, user_path)
+        return _resolve_followed_read(roots, user_path, allow_outside=allow_outside)
 
     raw = Path(user_path)
     name = raw.name
@@ -356,9 +361,9 @@ def resolve_read_path(root: Path, user_path: str, *, follow_final: bool) -> tupl
         else:
             parent_spec = "." if str(raw.parent) in (".", "") else str(raw.parent)
         try:
-            parent_root, parent_real = _resolve_followed_read(roots, parent_spec)
+            parent_root, parent_real = _resolve_followed_read(roots, parent_spec, allow_outside=allow_outside)
         except ReadonlyError:
-            followed_root, followed = _resolve_followed_read(roots, user_path)
+            followed_root, followed = _resolve_followed_read(roots, user_path, allow_outside=allow_outside)
             if followed == followed_root:
                 return followed_root, followed
             raise
@@ -370,7 +375,7 @@ def resolve_read_path(root: Path, user_path: str, *, follow_final: bool) -> tupl
         if is_denied_path(target, follow_symlinks=False):
             raise ReadonlyError(_ESCAPE)
         return parent_root, target
-    return _resolve_followed_read(roots, user_path)
+    return _resolve_followed_read(roots, user_path, allow_outside=allow_outside)
 
 
 def _prepare_read_roots(root: Path) -> list[Path]:
@@ -404,18 +409,20 @@ def _containing_root(path: Path, roots: list[Path]) -> Path | None:
     return None
 
 
-def _resolve_followed_read(roots: list[Path], user_path: str) -> tuple[Path, Path]:
+def _resolve_followed_read(roots: list[Path], user_path: str, *, allow_outside: bool = False) -> tuple[Path, Path]:
     raw = Path(user_path)
     candidate = raw if raw.is_absolute() else roots[0] / raw
     try:
         real = candidate.resolve(strict=False)
     except (OSError, RuntimeError, ValueError) as exc:
         raise ReadonlyError(_INVALID_PATH) from exc
-    base = _containing_root(real, roots)
-    if base is None:
-        raise ReadonlyError(_ESCAPE)
     if is_denied_path(real):
         raise ReadonlyError(_ESCAPE)
+    base = _containing_root(real, roots)
+    if base is None:
+        if not allow_outside:
+            raise ReadonlyError(_ESCAPE)
+        base = real if real.is_dir() else real.parent
     return base, real
 
 
