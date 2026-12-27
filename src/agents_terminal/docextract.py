@@ -1,6 +1,7 @@
-"""Stdlib text extraction from PDF and DOCX payloads.
+"""Stdlib text extraction from PDF, DOCX, XLSX and PPTX payloads.
 
 Deliberately minimal: DOCX paragraphs come from ``word/document.xml`` runs;
+XLSX sheets become tab-separated rows, PPTX slides their text paragraphs;
 PDF text comes from uncompressed/zlib streams' ``Tj``/``TJ`` show operators.
 Encrypted, object-stream-only, or image-only PDFs yield whatever parses —
 callers get plain text lines, never a crash.
@@ -8,18 +9,27 @@ callers get plain text lines, never a crash.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import zlib
 import zipfile
 from io import BytesIO
+from xml.etree import ElementTree
+
+_OFFICE = ("docx", "xlsx", "pptx")
+# A small zip can unpack to gigabytes.
+_MAX_PART_BYTES = 32 * 1024 * 1024
+_MAX_COLUMNS = 256
+_REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 
 
 def doc_kind(head: bytes, name: str) -> str | None:
-    """``pdf``/``docx`` when head bytes + filename look like that document."""
+    """The document kind when head bytes + filename look like one."""
     if head.startswith(b"%PDF-"):
         return "pdf"
-    if head.startswith(b"PK\x03\x04") and name.lower().endswith(".docx"):
-        return "docx"
+    suffix = name.lower().rpartition(".")[2]
+    if head.startswith(b"PK\x03\x04") and suffix in _OFFICE:
+        return suffix
     return None
 
 
@@ -31,9 +41,112 @@ def extract_text(kind: str, data: bytes) -> str:
     try:
         if kind == "docx":
             return _docx_text(data)
+        if kind == "xlsx":
+            return _xlsx_text(data)
+        if kind == "pptx":
+            return _pptx_text(data)
         return _pdf_text(data)
-    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
+    except (
+        zipfile.BadZipFile, KeyError, ValueError, OSError,
+        ElementTree.ParseError, NotImplementedError, RuntimeError, zlib.error,
+    ) as exc:
         raise DocumentError("unreadable document") from exc
+
+
+def _part(zf: zipfile.ZipFile, name: str) -> ElementTree.Element:
+    with zf.open(name) as fh:
+        raw = fh.read(_MAX_PART_BYTES + 1)
+    if len(raw) > _MAX_PART_BYTES:
+        raise ValueError("document part too large")
+    # Office files never declare a DTD; one here could only expand entities.
+    if b"<!DOCTYPE" in raw or b"\x00" in raw[:64]:
+        raise ValueError("unexpected document part")
+    return ElementTree.fromstring(raw)
+
+
+def _linked_parts(zf: zipfile.ZipFile, main: str, item: str) -> list[tuple[str, str]]:
+    """``(name, part)`` of the sheets or slides, in the order the user sees."""
+    folder, base = posixpath.split(main)
+    targets = {
+        rel.get("Id"): posixpath.normpath(posixpath.join("/" + folder, rel.get("Target") or "")).lstrip("/")
+        for rel in _part(zf, f"{folder}/_rels/{base}.rels")
+    }
+    return [
+        (el.get("name") or "", targets[el.get(_REL_ID)])
+        for el in _part(zf, main).iter(item)
+        if el.get(_REL_ID) in targets
+    ]
+
+
+_S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+
+
+def _shown_text(el: ElementTree.Element) -> str:
+    """Text runs of a cell, without phonetic hints."""
+    parts = [t.text or "" for t in el.findall(f"{_S}t")]
+    parts += [t.text or "" for t in el.findall(f"{_S}r/{_S}t")]
+    return " ".join("".join(parts).split())
+
+
+def _column(ref: str, fallback: int) -> int:
+    n = 0
+    for ch in ref:
+        if not ("A" <= ch <= "Z"):
+            break
+        n = n * 26 + ord(ch) - 64
+    return n - 1 if n else fallback
+
+
+def _xlsx_text(data: bytes) -> str:
+    """One heading per sheet, one tab-separated line per row.
+
+    Numbers appear as stored, so a date is its serial number.
+    """
+    lines: list[str] = []
+    with zipfile.ZipFile(BytesIO(data)) as zf:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            shared = [_shown_text(si) for si in _part(zf, "xl/sharedStrings.xml").findall(f"{_S}si")]
+        for name, part in _linked_parts(zf, "xl/workbook.xml", f"{_S}sheet"):
+            if not part.startswith("xl/worksheets/"):
+                continue  # a chart sheet holds no cells
+            lines.append(f"# {name}")
+            for row in _part(zf, part).iter(f"{_S}row"):
+                cells: list[str] = []
+                for cell in row.findall(f"{_S}c"):
+                    col = _column(cell.get("r") or "", len(cells))
+                    if col >= _MAX_COLUMNS:
+                        break
+                    kind = cell.get("t")
+                    inline = cell.find(f"{_S}is")
+                    value = cell.findtext(f"{_S}v") or ""
+                    if kind == "s" and value:
+                        value = shared[int(value)] if int(value) < len(shared) else ""
+                    elif inline is not None:
+                        value = _shown_text(inline)
+                    elif kind == "b":
+                        value = "TRUE" if value == "1" else "FALSE"
+                    cells += [""] * (col - len(cells))
+                    cells.append(" ".join(value.split()))
+                line = "\t".join(cells).rstrip()
+                if line:
+                    lines.append(line)
+    return "\n".join(lines)
+
+
+def _pptx_text(data: bytes) -> str:
+    lines: list[str] = []
+    with zipfile.ZipFile(BytesIO(data)) as zf:
+        slides = _linked_parts(zf, "ppt/presentation.xml", f"{_P}sldId")
+        for number, (_name, part) in enumerate(slides, 1):
+            lines.append(f"# Slide {number}")
+            for para in _part(zf, part).iter(f"{_A}p"):
+                text = "".join(t.text or "" for t in para.iter(f"{_A}t")).strip()
+                if text:
+                    lines.append(text)
+    return "\n".join(lines)
 
 
 def _decode_xml(text: str) -> str:
