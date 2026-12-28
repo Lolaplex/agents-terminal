@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from .mutate import edit_file, format_edit, format_write, write_file
 from .policy import Policy, refuse_workspace, workdir_root
 from .proc import (
     ProcError,
+    _effective_driver,
     bg_spawn,
     format_proc,
     proc_kill,
@@ -41,6 +43,7 @@ from .readonly import (
     list_directory,
     read_file,
     stat_path,
+    resolve_read_path,
 )
 from .router import run_command
 
@@ -102,9 +105,11 @@ def build_parser() -> argparse.ArgumentParser:
     edit_p.add_argument("--json", action="store_true", help="Emit JSON on stdout.")
 
     run_p = sub.add_parser("run", help="Run a command under policy")
+    run_p.add_argument("--cwd", default="", help="Directory to run in, inside the workspace")
     run_p.add_argument("argv", nargs=argparse.REMAINDER, help="Command after --")
 
     bg_p = sub.add_parser("bg", help="Spawn argv detached as a background process (mutating)")
+    bg_p.add_argument("--cwd", default="", help="Directory to run in, inside the workspace")
     bg_p.add_argument("argv", nargs=argparse.REMAINDER, help="Command after --")
     bg_p.add_argument("--pty", action="store_true", help="Run the child on a pty (POSIX only).")
     bg_p.add_argument("--json", action="store_true", help="Emit JSON on stdout.")
@@ -119,6 +124,19 @@ def build_parser() -> argparse.ArgumentParser:
     proc_p.add_argument("--data", default=None, help="write: text appended to the process stdin feed")
     proc_p.add_argument("--json", action="store_true", help="Emit JSON on stdout.")
     return parser
+
+
+def _policy_in(cwd: str) -> Policy:
+    """The policy with ``cwd`` as the directory of the command."""
+    policy = Policy.load()
+    if cwd in ("", "."):
+        return policy
+    if _effective_driver(policy) != "subprocess":
+        raise ReadonlyError("--cwd works only without a sandbox or remote driver", code=2)
+    _root_dir, target = resolve_read_path(_root(), cwd, follow_final=True)
+    if not target.is_dir():
+        raise ReadonlyError("not a directory" if target.exists() else "not found")
+    return replace(policy, cwd=str(target))
 
 
 def _root() -> Path:
@@ -264,8 +282,8 @@ def main(argv: list[str] | None = None) -> int:
         if raw and raw[0] == "--":
             raw = raw[1:]
         try:
-            payload = bg_spawn(raw, pty=args.pty)
-        except ProcError as exc:
+            payload = bg_spawn(raw, pty=args.pty, policy=_policy_in(args.cwd))
+        except (ProcError, ReadonlyError) as exc:
             print(exc.message, file=sys.stderr)
             return exc.code
         if args.json:
@@ -310,7 +328,11 @@ def main(argv: list[str] | None = None) -> int:
         if not raw:
             print("run requires argv after --", file=sys.stderr)
             return 2
-        result = run_command(raw)
+        try:
+            result = run_command(raw, policy=_policy_in(args.cwd))
+        except ReadonlyError as exc:
+            print(exc.message, file=sys.stderr)
+            return exc.code
         if result.denied:
             print(result.denied, file=sys.stderr)
             return int(result.returncode)
