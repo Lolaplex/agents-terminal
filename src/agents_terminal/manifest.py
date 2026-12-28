@@ -67,6 +67,13 @@ def _annotations(*, read_only: bool, open_world: bool) -> dict[str, bool]:
     }
 
 
+_CWD = {
+    "type": "string",
+    "default": ".",
+    "description": "Directory to run in, inside the workspace. Use this instead of a shell with cd.",
+}
+
+
 def _command(
     *,
     usage: str,
@@ -359,7 +366,7 @@ def help_json() -> dict[str, Any]:
                 ),
             ),
             "run": _command(
-                usage="agents-terminal run -- <argv...>",
+                usage="agents-terminal run [--cwd <dir>] -- <argv...>",
                 description="Run argv under terminal policy with no shell. May modify state.",
                 side_effects=mutating,
                 open_world=True,
@@ -369,13 +376,14 @@ def help_json() -> dict[str, Any]:
                             "type": "array",
                             "items": {"type": "string"},
                             "description": "Argv executed with no shell.",
-                        }
+                        },
+                        "cwd": _CWD,
                     },
                     ["argv"],
                 ),
             ),
             "bg": _command(
-                usage="agents-terminal bg [--pty] -- <argv...>",
+                usage="agents-terminal bg [--cwd <dir>] [--pty] -- <argv...>",
                 description=(
                     "Spawn argv detached as a background process and print its proc_<id>. "
                     "Output lands in the proc dir logs; manage it with the proc command. "
@@ -390,6 +398,7 @@ def help_json() -> dict[str, Any]:
                             "items": {"type": "string"},
                             "description": "Argv executed detached with no shell.",
                         },
+                        "cwd": _CWD,
                         "pty": {
                             "type": "boolean",
                             "default": False,
