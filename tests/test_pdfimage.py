@@ -11,11 +11,11 @@ from agents_terminal.docextract import DocumentError
 from agents_terminal import pdfimage
 
 
-def _write_minimal_pdf(path: Path) -> None:
-    """Smallest valid 1-page PDF with a blank MediaBox."""
+def _write_minimal_pdf(path: Path, pages: int = 1) -> None:
+    """Smallest valid PDF with blank pages."""
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Pages /Kids [{' '.join(['3 0 R'] * pages)}] /Count {pages} >>".encode(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << >> >>",
         b"<< /Length 0 >>\nstream\n\nendstream",
     ]
@@ -50,7 +50,7 @@ def test_no_rasterizer_raises_loud(monkeypatch: pytest.MonkeyPatch, pdf_file: Pa
 
 
 def test_available_rasterizer_prefers_pdftoppm(monkeypatch: pytest.MonkeyPatch) -> None:
-    present = {"pdftoppm", "sips"}
+    present = {"pdftoppm", "osascript"}
     monkeypatch.setattr(shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool in present else None)
     assert pdfimage.available_rasterizer() == "pdftoppm"
 
@@ -63,3 +63,12 @@ def test_rasterize_real_pdf(pdf_file: Path, tmp_path: Path) -> None:
     for page in pages:
         assert page.suffix == ".png"
         assert page.stat().st_size > 0
+
+
+def test_all_pages_up_to_the_limit(tmp_path: Path) -> None:
+    if pdfimage.available_rasterizer() is None:
+        pytest.skip("no PDF rasterizer on this host")
+    pdf = tmp_path / "three.pdf"
+    _write_minimal_pdf(pdf, pages=3)
+    assert len(pdfimage.rasterize_pdf(pdf, tmp_path / "all", max_pages=5)) == 3
+    assert len(pdfimage.rasterize_pdf(pdf, tmp_path / "two", max_pages=2)) == 2

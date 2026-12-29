@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added stdlib-only PDF page rasterizer `agents_terminal.pdfimage` (`rasterize_pdf`, `available_rasterizer`) probing `pdftoppm`, `sips`, and `qlmanage` with loud errors when unavailable.
+- Added stdlib-only PDF page rasterizer `agents_terminal.pdfimage` (`rasterize_pdf`, `available_rasterizer`) with `pdftoppm` or, on macOS, PDFKit. Both give all pages up to the limit. Loud errors when unavailable.
 - `run` and `bg` take `--cwd DIR`, a folder inside the workspace. Agents no longer need a shell with `cd` for it.
 - `read` extracts text from XLSX (one tab-separated line per row, a heading per sheet) and PPTX (slide by slide) with the standard library.
 - `AGENTS_WORKDIR_ALLOW` roots (pathsep-separated, with the deprecated workspace alias preserved) are readable by `read`, `list`, `grep`/`search`, `stat`, and the new `glob` command. Resolution keeps realpath, symlink, traversal, and `denied_paths` confinement; `write` and `edit` still refuse those roots because the allowlist is read-only.

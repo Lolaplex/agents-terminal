@@ -1,7 +1,7 @@
 """Stdlib-only PDF rasterization to PNG pages via system tools.
 
-Probes ``pdftoppm`` (poppler, Linux/macOS), then macOS ``sips``, then
-macOS ``qlmanage``. Fails loud with :class:`DocumentError` when no
+Probes ``pdftoppm`` (poppler, Linux/macOS), then PDFKit of macOS through
+``osascript``. Fails loud with :class:`DocumentError` when no
 rasterizer exists or the probe command yields no PNGs.
 """
 
@@ -13,12 +13,34 @@ from pathlib import Path
 
 from .docextract import DocumentError
 
+# ``sips`` and ``qlmanage`` give only the first page.
+_PDFKIT = """
+ObjC.import('Quartz'); ObjC.import('AppKit');
+function run(argv) {
+  const pdf = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
+  if (pdf.isNil()) throw new Error('not a readable PDF');
+  const count = Math.min(Number(pdf.pageCount), Number(argv[2]));
+  for (let i = 0; i < count; i++) {
+    const page = pdf.pageAtIndex(i);
+    const box = page.boundsForBox($.kPDFDisplayBoxCropBox).size;
+    const turned = Math.abs(Number(page.rotation)) % 180 === 90;
+    const scale = Math.min(150 / 72, 4000 / Math.max(box.width, box.height));
+    const size = turned ? $.NSMakeSize(box.height * scale, box.width * scale)
+                        : $.NSMakeSize(box.width * scale, box.height * scale);
+    const image = page.thumbnailOfSizeForBox(size, $.kPDFDisplayBoxCropBox);
+    const bitmap = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation);
+    const png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+    png.writeToFileAtomically(argv[1] + '/page-' + String(i + 1).padStart(3, '0') + '.png', true);
+  }
+}
+"""
+
 __all__ = ["available_rasterizer", "rasterize_pdf", "DocumentError"]
 
 
 def available_rasterizer() -> str | None:
-    """The first rasterizer present on PATH: pdftoppm, sips or qlmanage."""
-    for tool in ("pdftoppm", "sips", "qlmanage"):
+    """The first rasterizer present on PATH: pdftoppm or osascript."""
+    for tool in ("pdftoppm", "osascript"):
         if shutil.which(tool):
             return tool
     return None
@@ -40,19 +62,15 @@ def rasterize_pdf(path: Path | str, out_dir: Path | str, max_pages: int = 5) -> 
     out.mkdir(parents=True, exist_ok=True)
     tool = available_rasterizer()
     if tool is None:
-        raise DocumentError("no PDF rasterizer available (install poppler/pdftoppm or use macOS sips/qlmanage)")
+        raise DocumentError("no PDF rasterizer available (install poppler)")
 
     before = {p.name for p in out.glob("*.png")}
     if tool == "pdftoppm":
         _run(["pdftoppm", "-png", "-r", "150", "-f", "1", "-l", str(max_pages), str(src), str(out / "page")])
-    elif tool == "sips":
-        _run(["sips", "-s", "format", "png", str(src), "--out", str(out / "page-1.png")])
-    else:  # qlmanage renders the first page thumbnail
-        _run(["qlmanage", "-t", "-s", "2048", "-o", str(out), str(src)])
+    else:
+        _run(["osascript", "-l", "JavaScript", "-e", _PDFKIT, str(src.resolve()), str(out.resolve()), str(max_pages)])
 
     pages = sorted(p for p in out.glob("*.png") if p.name not in before)
-    # qlmanage names output <name>.pdf.png / page-1.png style; keep only up to max_pages.
-    pages = pages[:max_pages]
     if not pages:
-        raise DocumentError("no PDF rasterizer available (install poppler/pdftoppm or use macOS sips/qlmanage)")
+        raise DocumentError("the PDF has no page that could be shown")
     return pages
