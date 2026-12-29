@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Without a lock, `run --cwd`, `write` and `edit` reach folders outside the workspace, as `read` and `list` already did. With a lock, and for host secrets and keys, nothing changes.
+- Windows: `npm` and other batch files start, `dir` and PowerShell commands run without naming a shell, programs find the person's folders (`USERPROFILE`, `APPDATA`, ...), and output in the console code page is readable.
+
 ### Added
 - Added stdlib-only PDF page rasterizer `agents_terminal.pdfimage` (`rasterize_pdf`, `available_rasterizer`) with `pdftoppm` or, on macOS, PDFKit. Both give all pages up to the limit. Loud errors when unavailable.
 - `run` and `bg` take `--cwd DIR`, a folder inside the workspace. Agents no longer need a shell with `cd` for it.

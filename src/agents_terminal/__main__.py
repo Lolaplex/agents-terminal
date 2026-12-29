@@ -133,7 +133,7 @@ def _policy_in(cwd: str) -> Policy:
         return policy
     if _effective_driver(policy) != "subprocess":
         raise ReadonlyError("--cwd works only without a sandbox or remote driver", code=2)
-    _root_dir, target = resolve_read_path(_root(), cwd, follow_final=True)
+    _root_dir, target = resolve_read_path(_root(), cwd, follow_final=True, allow_outside=_allow_outside())
     if not target.is_dir():
         raise ReadonlyError("not a directory" if target.exists() else "not found")
     return replace(policy, cwd=str(target))
@@ -181,6 +181,11 @@ def _confined(
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None and sys.platform == "win32":
+        # Whoever reads the output through a pipe expects UTF-8.
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
     command = getattr(args, "command", None)
     if command not in _READ_ONLY_COMMANDS and not getattr(args, "help_json", False):
@@ -247,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         content = sys.stdin.read() if args.stdin else args.content
         return _confined(
-            lambda: write_file(_root(), args.path, content, create_only=args.create_only),
+            lambda: write_file(_root(), args.path, content, create_only=args.create_only, allow_outside=_allow_outside()),
             as_json=args.json,
             text_of=format_write,
         )
@@ -273,7 +278,9 @@ def main(argv: list[str] | None = None) -> int:
             old = args.old
             new = args.new
         return _confined(
-            lambda: edit_file(_root(), args.path, old=old, new=new, replace_all=args.replace_all),
+            lambda: edit_file(
+                _root(), args.path, old=old, new=new, replace_all=args.replace_all, allow_outside=_allow_outside()
+            ),
             as_json=args.json,
             text_of=format_edit,
         )

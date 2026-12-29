@@ -56,6 +56,7 @@ def write_file(
     content: str,
     *,
     create_only: bool = False,
+    allow_outside: bool = False,
 ) -> WriteResult:
     """Write UTF-8 text to ``path`` inside ``root``.
 
@@ -64,6 +65,8 @@ def write_file(
     """
     if not isinstance(content, str):
         raise ReadonlyError("content must be text", code=2)
+    if allow_outside:
+        path, root = str(root / path), _outside_root(root, path)
     root_real, target = _write_target(root, path)
     existing = _existing_bytes(root_real, target, create_only=create_only)
     created = existing is None
@@ -89,6 +92,7 @@ def edit_file(
     old: str,
     new: str,
     replace_all: bool = False,
+    allow_outside: bool = False,
 ) -> EditResult:
     """Replace an exact string in a UTF-8 file inside ``root``.
 
@@ -101,6 +105,8 @@ def edit_file(
         raise ReadonlyError("old and new must be text", code=2)
     if old == "":
         raise ReadonlyError("old text must not be empty", code=2)
+    if allow_outside:
+        path, root = str(root / path), _outside_root(root, path)
     root_real = _prepare_root(root)
     target = resolve_path(root_real, path, follow_final=True)
     if not target.exists():
@@ -147,6 +153,25 @@ def edit_file(
         "last_line": last_line,
         "diff": diff,
     }
+
+
+def _outside_root(root: Path, user_path: str) -> Path:
+    """The folder a write is bound to when no lock confines it.
+
+    Inside the workspace that stays the workspace. Outside it is the nearest
+    folder that exists, so a link swapped in later cannot lead elsewhere.
+    """
+    spec = root / _normalize_user_path(user_path)
+    try:
+        real_root = root.resolve(strict=False)
+        folder = spec.parent.resolve(strict=False)
+        if folder.is_relative_to(real_root):
+            return root
+        while not folder.is_dir() and folder != folder.parent:
+            folder = folder.parent
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ReadonlyError(_INVALID_PATH) from exc
+    return folder
 
 
 def _require_single(count: int, replace_all: bool) -> None:
