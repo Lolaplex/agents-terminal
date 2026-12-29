@@ -70,7 +70,7 @@ def _annotations(*, read_only: bool, open_world: bool) -> dict[str, bool]:
 _CWD = {
     "type": "string",
     "default": ".",
-    "description": "Directory to run in, inside the workspace. Use this instead of a shell with cd.",
+    "description": "Directory to run in, relative to the workspace or absolute. A locked workspace allows only its own folders. Use this instead of a shell with cd.",
 }
 
 
@@ -287,7 +287,7 @@ def help_json() -> dict[str, Any]:
             "write": _command(
                 usage="agents-terminal write PATH [--stdin | --content TEXT] [--create-only] [--json]",
                 description=(
-                    "Write UTF-8 text to a file inside the workspace root. "
+                    "Write UTF-8 text to a file, relative to the workspace or absolute. A locked workspace allows only its own folders. "
                     "Missing parent directories are created inside the root. "
                     "An existing file keeps its line endings. A symlink, directory, or binary target is refused."
                 ),

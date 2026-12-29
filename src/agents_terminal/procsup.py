@@ -223,12 +223,17 @@ def supervise(proc_id: str) -> int:
     # window between Popen and the child_pid write below.
     from .driver import _assign_pid_to_job, _win_job_handle
 
+    start: list[str] | str = argv
     kernel32, job = _win_job_handle()
     try:
         with open(out_f, "ab") as out, open(err_f, "ab") as err:
             try:
+                if sys.platform == "win32":
+                    from .winargv import windows_command
+
+                    start = windows_command(argv, path=_child_env().get("PATH"))
                 child = subprocess.Popen(
-                    argv,
+                    start,
                     cwd=cwd,
                     env=_child_env(),
                     stdin=subprocess.PIPE,
@@ -236,7 +241,7 @@ def supervise(proc_id: str) -> int:
                     stderr=err,
                     shell=False,
                 )
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 _write_json(
                     pdir / "exit.json",
                     {"code": 127, "finished": _now(), "error": str(exc)},

@@ -121,6 +121,14 @@ def _terminate_job(kernel32, job) -> None:
         kernel32.CloseHandle(job)
 
 
+def _text(raw: bytes) -> str:
+    """Output as text. Windows shells write in the code page of the console."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("oem" if sys.platform == "win32" else "utf-8", errors="replace")
+
+
 def run_argv(
     argv: Sequence[str],
     *,
@@ -150,6 +158,14 @@ def run_argv(
     except Exception:
         pass
     cwd = str(cwd_path)
+    start: list[str] | str = cmd
+    if sys.platform == "win32":
+        from .winargv import WinArgError, windows_command
+
+        try:
+            start = windows_command(cmd, path=env.get("PATH"))
+        except WinArgError as exc:
+            return RunResult(argv=cmd, returncode=2, stdout="", stderr=str(exc))
     kernel32, job = _win_job_handle()
     creationflags = 0
     if sys.platform == "win32":
@@ -157,7 +173,7 @@ def run_argv(
 
     try:
         proc = subprocess.Popen(
-            cmd,
+            start,
             cwd=cwd,
             env=env,
             stdout=subprocess.PIPE,
@@ -174,8 +190,8 @@ def run_argv(
         return RunResult(
             argv=cmd,
             returncode=int(proc.returncode or 0),
-            stdout=stdout_b.decode("utf-8", errors="replace"),
-            stderr=stderr_b.decode("utf-8", errors="replace"),
+            stdout=_text(stdout_b),
+            stderr=_text(stderr_b),
         )
     except subprocess.TimeoutExpired:
         if sys.platform == "win32" and kernel32 and job:
@@ -189,7 +205,7 @@ def run_argv(
         return RunResult(
             argv=cmd,
             returncode=124,
-            stdout=stdout_b.decode("utf-8", errors="replace"),
-            stderr=stderr_b.decode("utf-8", errors="replace"),
+            stdout=_text(stdout_b),
+            stderr=_text(stderr_b),
             timed_out=True,
         )
